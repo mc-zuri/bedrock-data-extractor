@@ -257,16 +257,16 @@ std::pair<std::uintptr_t, std::uintptr_t> listAt(std::uintptr_t at, memory::Hash
 // (without their namespace), among the words between `from` and `to`.
 std::vector<std::pair<std::string, std::string>> aliasesNear(std::uintptr_t from, std::uintptr_t to) {
     auto const         layout = memory::hashLayout();
-    std::int64_t const keyAt = layout.value + 8, mappedAt = layout.value + static_cast<std::int64_t>(memory::hashedStringSize()) + 8;
+    std::int64_t const keyAt = layout.value, mappedAt = layout.value + static_cast<std::int64_t>(memory::hashedStringSize());
     for (std::uintptr_t at = from; at + 8 <= to; at += 8) {
         auto [head, node] = listAt(at, layout);
-        if (node < 0x10000 || node == head || !readString(node + keyAt).starts_with("minecraft:")) {
+        if (node < 0x10000 || node == head || !memory::readHashedString(node + keyAt).starts_with("minecraft:")) {
             continue;
         }
         std::vector<std::pair<std::string, std::string>> pairs;
         bool                                             clownfish = false, ok = true;
         for (int i = 0; node && node != head && i < 20000; ++i, node = readPtr(node)) {
-            std::string key = readString(node + keyAt), value = readString(node + mappedAt);
+            std::string key = memory::readHashedString(node + keyAt), value = memory::readHashedString(node + mappedAt);
             if (!key.starts_with("minecraft:") || value.empty() ||
                 !std::all_of(value.begin(), value.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == ':' || c == '.'; })) {
                 ok = false;
@@ -309,17 +309,17 @@ std::vector<std::string> stringVector(std::uintptr_t at, std::uintptr_t stride) 
 std::vector<ComplexAlias> complexAliasesNear(std::uintptr_t from, std::uintptr_t to) {
     std::vector<std::string> const coals  = {"minecraft:coal", "minecraft:charcoal"};
     auto const                     layout = memory::hashLayout();
-    std::int64_t const             keyAt = layout.value + 8, mappedAt = layout.value + static_cast<std::int64_t>(memory::hashedStringSize());
+    std::int64_t const             keyAt = layout.value, mappedAt = layout.value + static_cast<std::int64_t>(memory::hashedStringSize());
     for (std::uintptr_t at = from; at + 8 <= to; at += 8) {
         auto [head, node] = listAt(at, layout);
-        if (node < 0x10000 || node == head || !readString(node + keyAt).starts_with("minecraft:")) {
+        if (node < 0x10000 || node == head || !memory::readHashedString(node + keyAt).starts_with("minecraft:")) {
             continue;
         }
         std::vector<std::uintptr_t> nodes;
         std::uintptr_t              coal = 0;
         bool                        ok   = true;
         for (int i = 0; node && node != head && i < 2000; ++i, node = readPtr(node)) {
-            std::string const key = readString(node + keyAt);
+            std::string const key = memory::readHashedString(node + keyAt);
             if (!key.starts_with("minecraft:")) {
                 ok = false;
                 break;
@@ -345,7 +345,7 @@ std::vector<ComplexAlias> complexAliasesNear(std::uintptr_t from, std::uintptr_t
                     log::info("items: complex alias names at +{}{} (stride {:#x})", off, inner < 0 ? "" : std::format(" -> +{}", inner), stride);
                     std::vector<ComplexAlias> out;
                     for (std::uintptr_t n : nodes) {
-                        out.push_back({readString(n + keyAt), stringVector(names(n), stride)});
+                        out.push_back({memory::readHashedString(n + keyAt), stringVector(names(n), stride)});
                     }
                     return out;
                 }

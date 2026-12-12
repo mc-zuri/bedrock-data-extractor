@@ -13,7 +13,7 @@
 // Enchant::mEnchants is a static std::vector<std::unique_ptr<Enchant>>, entry i the Enchant of type i: the one whose
 // entries name the known enchantments at one HashedString offset (mStringId). The fields below and the virtuals right
 // after the destructor (isCompatibleWith, getMinCost, getMaxCost, getMinLevel, getMaxLevel) are where they are on every
-// build, checked on known enchantments. isTreasureOnly and isDiscoverable move (12 and 13 in 1.16.201, 15 and 16 in
+// build before 1.26.70 (from it: definedEnchants), checked on known enchantments. isTreasureOnly and isDiscoverable move (12 and 13 in 1.16.201, 15 and 16 in
 // 1.26.51): each is the one slot where every enchantment's function returns a constant matching the known answers, read
 // from the code, not called.
 
@@ -153,6 +153,117 @@ int constantSlot(EnchantVector const& v, std::vector<std::string> const& names, 
 
 }
 
+namespace {
+
+// whether every entry's type, the byte at `at`, is its index
+bool typedAt(EnchantVector const& v, std::int64_t at) {
+    for (std::size_t i = 0; i < v.count; ++i) {
+        if (memory::read<std::uint8_t>(v.at(i), at) != i) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// From 1.26.70 an Enchant keeps its numbers in an Enchantment::Definition { uint8 type; int frequency, maxLevel; Cost minCost,
+// maxCost { int base, perLevelAbove }; int villagerTrading, primarySlots, secondarySlots; bool treasureOnly, discoverable }
+// and computes its costs from it: the levels, costs and flags are no virtuals any more (getMinLevel answers 1, as every
+// earlier build's did for every enchantment). The definition is at the one (4-aligned) offset where each entry's type is its index.
+Enchants definedEnchants(EnchantVector const& v, std::vector<std::string> const& names) {
+    constexpr std::int64_t    Frequency = 4, MaxLevel = 8, MinCost = 12, MaxCost = 20, Tradeable = 28, Primary = 32, Secondary = 36, Treasure = 40, Discoverable = 41;
+    std::vector<std::int64_t> found;
+    for (std::int64_t off = 8; off <= 0x100; off += 4) {
+        bool fits = true;
+        for (std::size_t i = 0; i < v.count && fits; ++i) {
+            fits = memory::read<std::uint8_t>(v.at(i), off) == i;
+        }
+        if (fits) {
+            found.push_back(off);
+        }
+    }
+    if (found.size() != 1) {
+        return {{}, std::format("{} offsets hold every enchantment's type", found.size())};
+    }
+    std::int64_t const def    = found[0];
+    auto               byName = [&](std::string_view name) {
+        auto at = std::ranges::find(names, name);
+        return at == names.end() ? std::uintptr_t{0} : v.at(static_cast<std::size_t>(at - names.begin()));
+    };
+    auto field   = [&](std::uintptr_t e, std::int64_t at) { return memory::read<std::int32_t>(e, def + at); };
+    auto flag    = [&](std::uintptr_t e, std::int64_t at) { return memory::read<std::uint8_t>(e, def + at); };
+    auto cost    = [&](std::uintptr_t e, std::int64_t at, int level) { return field(e, at) + field(e, at + 4) * (level - 1); };
+    auto typeOf  = [&](std::string_view name) { return static_cast<int>(std::ranges::find(names, name) - names.begin()); };
+    auto compat  = [&](std::string_view a, std::string_view b) { return callCompatible(memory::virtualAt(byName(a), CompatibleSlot), byName(a), typeOf(b)); };
+    auto flagsOf = [&](std::int64_t at, std::vector<std::string_view> const& yes, std::vector<std::string_view> const& no) {
+        return std::ranges::all_of(yes, [&](auto n) { return flag(byName(n), at) == 1; }) && std::ranges::all_of(no, [&](auto n) { return flag(byName(n), at) == 0; });
+    };
+    std::uintptr_t const protection = byName("protection"), silkTouch = byName("silk_touch"), soulSpeed = byName("soul_speed");
+    if (field(protection, Frequency) != 30 || field(silkTouch, Frequency) != 1 || field(protection, Primary) != 0xF || field(silkTouch, Primary) != 0xE40 ||
+        field(silkTouch, Secondary) != 0x80 || field(protection, Tradeable) != 1 || field(soulSpeed, Tradeable) != 0 || field(protection, MaxLevel) != 4 ||
+        field(byName("sharpness"), MaxLevel) != 5 || cost(protection, MinCost, 1) != 1 || cost(protection, MinCost, 4) != 34 || cost(protection, MaxCost, 1) != 21 ||
+        cost(protection, MaxCost, 4) != 54) {
+        return {{}, std::format("the Enchantment::Definition at +{} does not read protection's, silk touch's and soul speed's known values", def)};
+    }
+    if (!flagsOf(Treasure, {"frost_walker", "mending", "binding", "vanishing", "soul_speed"}, {"protection", "sharpness", "efficiency", "unbreaking", "power"}) ||
+        !flagsOf(Discoverable, {"protection", "sharpness", "mending", "binding"}, {"soul_speed"})) {
+        return {{}, "the definition's treasure and discoverable flags do not give the known answers"};
+    }
+    if (compat("protection", "fire_protection") != 0 || compat("sharpness", "smite") != 0 || compat("riptide", "channeling") != 0 || compat("channeling", "riptide") != 0 ||
+        compat("silk_touch", "fortune") != 0 || compat("protection", "unbreaking") != 1 || compat("mending", "unbreaking") != 1 || compat("riptide", "impaling") != 1) {
+        return {{}, "Enchant::isCompatibleWith does not give the known answers"};
+    }
+    std::int64_t descriptionAt = -1;
+    for (std::int64_t off = 16; off <= 0x100 && descriptionAt < 0; off += 8) {
+        if (memory::readString(protection + off) == "enchantment.protect.all") {
+            descriptionAt = off;
+        }
+    }
+    if (descriptionAt < 0) {
+        return {{}, "no description id reads enchantment.protect.all for protection"};
+    }
+    log::info("enchantments: {} at +0x{:X}, name at +{}, description id at +{}, Enchantment::Definition at +{}", v.count, v.begin, v.nameAt, descriptionAt, def);
+
+    Enchants out;
+    for (std::size_t i = 0; i < v.count; ++i) {
+        std::uintptr_t const e = v.at(i);
+        Enchant              enchant{static_cast<int>(i),
+                        names[i],
+                        memory::readString(e + descriptionAt),
+                        field(e, Frequency),
+                        field(e, Tradeable) != 0,
+                        field(e, Primary),
+                        field(e, Secondary),
+                        1,
+                        field(e, MaxLevel),
+                        {},
+                        {},
+                        {},
+                        flag(e, Treasure) != 0,
+                        flag(e, Discoverable) != 0};
+        // a cost is a line in the level: at least two levels say which
+        for (int level = 1; level <= std::max(enchant.maxLevel, 2); ++level) {
+            enchant.minCost.push_back(cost(e, MinCost, level));
+            enchant.maxCost.push_back(cost(e, MaxCost, level));
+        }
+        for (std::size_t other = 0; other < v.count; ++other) {
+            if (other == i) {
+                continue;
+            }
+            int const answer = callCompatible(memory::virtualAt(e, CompatibleSlot), e, static_cast<int>(other));
+            if (answer < 0) {
+                return {{}, std::format("{}: isCompatibleWith({}) faults", names[i], names[other])};
+            }
+            if (!answer) {
+                enchant.incompatible.push_back(static_cast<int>(other));
+            }
+        }
+        out.enchants.push_back(std::move(enchant));
+    }
+    return out;
+}
+
+}
+
 Enchants enchants() {
     auto const found = findEnchantVector();
     if (!found) {
@@ -161,9 +272,6 @@ Enchants enchants() {
     EnchantVector const&     v = *found;
     std::vector<std::string> names;
     for (std::size_t i = 0; i < v.count; ++i) {
-        if (memory::read<std::uint8_t>(v.at(i), TypeAt) != i) {
-            return {{}, std::format("enchant {} has type {}", i, memory::read<std::uint8_t>(v.at(i), TypeAt))};
-        }
         names.push_back(readHashedString(v.at(i) + v.nameAt));
     }
     auto byName = [&](std::string_view name) {
@@ -180,6 +288,9 @@ Enchants enchants() {
     std::uintptr_t const protection = byName("protection"), silkTouch = byName("silk_touch"), soulSpeed = byName("soul_speed");
     if (!soulSpeed || !byName("mending") || !byName("binding") || !byName("vanishing") || !byName("frost_walker") || !byName("riptide")) {
         return {{}, "a known enchantment is missing"};
+    }
+    if (!typedAt(v, TypeAt)) {
+        return definedEnchants(v, names);
     }
     if (memory::read<std::int32_t>(protection, FrequencyAt) != 30 || memory::read<std::int32_t>(silkTouch, FrequencyAt) != 1 ||
         memory::read<std::int32_t>(protection, PrimaryAt) != 0xF || memory::read<std::int32_t>(silkTouch, PrimaryAt) != 0xE40 ||

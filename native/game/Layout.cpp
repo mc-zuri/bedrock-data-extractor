@@ -12,6 +12,8 @@
 #include <format>
 #include <functional>
 #include <map>
+#include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -169,6 +171,112 @@ std::uintptr_t operatorDelete(std::uintptr_t tagVtable, std::uintptr_t itemVtabl
     return common.size() == 1 ? common[0] : 0;
 }
 
+// The vtable of a Block, where the build has no RTTI to find it by (1.26.70's Linux server keeps none): every BlockLegacy
+// keeps its states as a vector of Blocks, and every Block's first qword is that one vtable, so the vector whose pointers
+// all start with the same image vtable says which it is. The most agreed on across the block types wins.
+std::uintptr_t blockVtableByShape(std::uintptr_t map) {
+    std::map<std::uintptr_t, int> counts;
+    int                           types = 0;
+    forEachBlockType(map, [&](std::string const&, std::uintptr_t type) {
+        if (++types > 32) {
+            return;
+        }
+        for (std::int64_t off = 8; off <= 0x600; off += 8) {
+            std::uintptr_t const begin = readPtr(type, off), end = readPtr(type, off + 8);
+            std::uintptr_t const count = begin < 0x10000 || end <= begin || (end - begin) % 8 ? 0 : (end - begin) / 8;
+            if (count < 1 || count > 64) {
+                continue;
+            }
+            std::uintptr_t common = 0;
+            bool           fits   = true;
+            for (std::uintptr_t at = begin; at < end && fits; at += 8) {
+                std::uintptr_t const state = readPtr(at);
+                std::uintptr_t const vt    = state >= 0x10000 ? readPtr(state) : 0;
+                fits                       = vt && memory::inImage(vt);
+                if (fits) {
+                    if (!common) {
+                        common = vt;
+                    } else if (vt != common) {
+                        fits = false;
+                    }
+                }
+            }
+            if (fits) {
+                ++counts[common];
+            }
+        }
+    });
+    std::uintptr_t best  = 0;
+    int            votes = 0;
+    for (auto const& [vt, n] : counts) {
+        if (n > votes) {
+            best  = vt;
+            votes = n;
+        }
+    }
+    return votes >= 2 ? best : 0;
+}
+
+// whether `tag` reads as a block state's serialization CompoundTag: { vtable; std::map<std::string, Tag> } of name,
+// states and version
+bool isStateTag(std::uintptr_t tag) {
+    std::uintptr_t const map = tag + 8;
+    if (memory::treeSize(map) != 3) {
+        return false;
+    }
+    std::set<std::string> keys;
+    memory::forEachTreeNode(map, [&](std::uintptr_t node) { keys.insert(memory::readString(node + memory::TreeValue)); });
+    return keys == std::set<std::string>{"name", "states", "version"};
+}
+
+// The vtable of a CompoundTag, where the build has no RTTI: a Block keeps its serialization id, a CompoundTag, so its
+// vtable is the one image vtable every state holds at one offset, the object there reading as one.
+std::uintptr_t tagVtableByShape(std::uintptr_t map, std::uintptr_t blockVtable) {
+    std::vector<std::uintptr_t> states;
+    forEachBlockType(map, [&](std::string const&, std::uintptr_t type) {
+        if (states.size() >= 32) {
+            return;
+        }
+        for (std::int64_t off = 8; off <= 0x600; off += 8) {
+            std::uintptr_t const begin = readPtr(type, off), end = readPtr(type, off + 8);
+            std::uintptr_t const count = begin < 0x10000 || end <= begin || (end - begin) % 8 ? 0 : (end - begin) / 8;
+            if (count < 1 || count > 64 || readPtr(begin) == 0 || readPtr(readPtr(begin)) != blockVtable) {
+                continue;
+            }
+            for (std::uintptr_t at = begin; at < end && states.size() < 32; at += 8) {
+                if (readPtr(readPtr(at)) == blockVtable) {
+                    states.push_back(readPtr(at));
+                }
+            }
+            break;
+        }
+    });
+    std::map<std::pair<std::int64_t, std::uintptr_t>, int> votes;
+    for (std::uintptr_t state : states) {
+        for (std::int64_t off = 8; off <= 0x400; off += 8) {
+            std::uintptr_t const vt = readPtr(state, off);
+            if (vt && vt != blockVtable && memory::inImage(vt) && isStateTag(state + off)) {
+                ++votes[{off, vt}];
+            }
+        }
+    }
+    std::int64_t   bestOff = -1;
+    std::uintptr_t bestVt  = 0;
+    int            every   = 0;
+    for (auto const& [key, n] : votes) {
+        if (static_cast<std::size_t>(n) == states.size()) {
+            ++every;
+            bestOff = key.first;
+            bestVt  = key.second;
+        }
+    }
+    if (states.size() >= 3 && every == 1) {
+        log::info("layout: no RTTI, so CompoundTag's vtable is 0x{:X} (rva 0x{:X}), at +0x{:X} of the states", bestVt, bestVt - memory::imageBase(), bestOff);
+        return bestVt;
+    }
+    return 0;
+}
+
 }
 
 std::string findLayout(World const& world) {
@@ -176,9 +284,20 @@ std::string findLayout(World const& world) {
     if (!std::as_const(r).variant(n::LayoutByContent, 0)) {
         return "";
     }
-    std::uintptr_t const blockVtable = memory::vtableOf("5Block"), tagVtable = memory::vtableOf("11CompoundTag"), itemVtable = memory::vtableOf("4Item");
-    if (!blockVtable || !tagVtable || !itemVtable) {
-        return std::format("no RTTI of Block (0x{:X}), CompoundTag (0x{:X}) or Item (0x{:X})", blockVtable, tagVtable, itemVtable);
+    std::uintptr_t       blockVtable = memory::vtableOf("5Block"), tagVtable = memory::vtableOf("11CompoundTag");
+    std::uintptr_t const itemVtable = memory::vtableOf("4Item");
+    bool const           rtti       = blockVtable != 0;
+    // a build without RTTI (1.26.70's Linux server): the block types and their states say which vtables they are
+    if (!rtti) {
+        blockVtable = blockVtableByShape(world.blockTypeMap);
+        if (!blockVtable) {
+            return "no Block vtable: no RTTI, and no vtable the BlockLegacy states share";
+        }
+        log::info("layout: no RTTI, so Block's vtable is 0x{:X} (rva 0x{:X})", blockVtable, blockVtable - memory::imageBase());
+        tagVtable = tagVtableByShape(world.blockTypeMap, blockVtable);
+        if (!tagVtable) {
+            return "no CompoundTag vtable: no RTTI, and no vtable at one offset of every state";
+        }
     }
     Finder const f(world);
     std::string  why;
@@ -190,7 +309,8 @@ std::string findLayout(World const& world) {
         log::info("layout: {} at +0x{:X}", name, off);
     };
 
-    found(n::BlockTypePermutations, permutationsAt(f, blockVtable, why));
+    std::int64_t const permsAt = permutationsAt(f, blockVtable, why);
+    found(n::BlockTypePermutations, permsAt);
     if (!why.empty()) {
         return why;
     }
@@ -210,12 +330,37 @@ std::string findLayout(World const& world) {
     found(n::BlockExplosionResistance,
           floatAt(f, {{"stone", 6.0f}, {"dirt", 0.5f}, {"obsidian", 1200.0f}, {"bedrock", 3600000.0f}, {"glass", 0.3f}}, why, "Block::mExplosionResistance"));
     found(n::BlockLightEmission, byteAt(f, {{"glowstone", 15}, {"torch", 14}, {"redstone_torch", 7}, {"stone", 0}, {"glass", 0}}, why, "Block::mLightEmission"));
-    found(n::BlockLightDampening, byteAt(f, {{"stone", 15}, {"glowstone", 15}, {"glass", 0}, {"air", 0}, {"oak_leaves", 1}, {"ice", 3}, {"torch", 0}}, why, "Block::mLightBlock"));
+    // not ice's: 3 until 1.26.70, then 1
+    found(n::BlockLightDampening, byteAt(f, {{"stone", 15}, {"glowstone", 15}, {"glass", 0}, {"air", 0}, {"oak_leaves", 1}, {"flowing_water", 2}, {"beacon", 14}, {"torch", 0}},
+                                         why, "Block::mLightBlock"));
     found(n::BlockTypeDropStrategy, onlyOffset(
                                         8, 0x800, 8,
                                         [&](std::int64_t off) {
+                                            // a DropStrategy by its class name; without RTTI, one object of a vtable stone, dirt
+                                            // and obsidian share, 0xF8 after the permutations as on the builds that keep RTTI
+                                            // (1.21.20: +0x298 and +0x390, 1.21.60: +0x280 and +0x378, 1.26.10: +0x230 and +0x328)
+                                            if (!rtti && permsAt >= 0 && off != permsAt + 0xF8) {
+                                                return false;
+                                            }
+                                            std::uintptr_t common = 0;
                                             for (char const* name : {"stone", "dirt", "obsidian"}) {
-                                                if (memory::classOf(readPtr(f.type(name), off)).find("DropStrategy") == std::string::npos) {
+                                                std::uintptr_t const strategy = readPtr(f.type(name), off);
+                                                if (strategy < 0x10000 || memory::inImage(strategy)) {
+                                                    return false;
+                                                }
+                                                if (rtti) {
+                                                    if (memory::classOf(strategy).find("DropStrategy") == std::string::npos) {
+                                                        return false;
+                                                    }
+                                                    continue;
+                                                }
+                                                std::uintptr_t const vt = readPtr(strategy);
+                                                if (!vt || !memory::inImage(vt) || !memory::inImage(readPtr(vt)) || !memory::inImage(readPtr(vt, 8))) {
+                                                    return false;
+                                                }
+                                                if (!common) {
+                                                    common = vt;
+                                                } else if (vt != common) {
                                                     return false;
                                                 }
                                             }
@@ -226,7 +371,9 @@ std::string findLayout(World const& world) {
         return why;
     }
 
-    if (!r.has(n::OperatorDelete)) {
+    // without RTTI there is no Item vtable to tell it by: what the game allocates for the agent is left, as where the
+    // build imports it
+    if (!r.has(n::OperatorDelete) && rtti) {
         std::uintptr_t const found = operatorDelete(tagVtable, itemVtable);
         if (!found) {
             return "operator delete: CompoundTag's and Item's deleting destructors do not call or jump to one function";

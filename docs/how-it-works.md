@@ -132,7 +132,9 @@ The console's help is asked before the agent is loaded: after 1.16.201's long dr
 answers no more.
 
 What no binding names is found by content (a member: the one offset where blocks of known values read them) or by its
-code and what it answers (a virtual: its slot's code, then known answers), as `game/` says of each. Each call runs
+code and what it answers (a virtual: its slot's code, then known answers), as `game/` says of each. Where a Linux
+build keeps no RTTI (1.26.70.3), the Block and CompoundTag vtables the members are told by are the ones the block
+types' states share. Each call runs
 guarded, the shape calls on a worker thread with a deadline; a fault in the game fails the export, never the server's
 tick. Then it writes `result.txt`, and node kills the server.
 
@@ -153,3 +155,5 @@ A platform's server answers as its build does, so the platforms can disagree; be
 `LD_LIBRARY_PATH`. The client speaks RakNet through raknet-native's prebuilt binaries (patched to take another OS
 release's of the same platform, as a newer kernel has none of its own: `patches/`). From 1.26.52 a server takes only
 NetherNet: the client finds it on the LAN port every such server binds (UDP 7551), so those servers run one at a time.
+From 1.26.70 a server sends its discovery messages in batches and repeats its answer until the connection is up, which
+nethernet reads through a patch (`patches/`).

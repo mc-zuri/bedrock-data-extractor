@@ -1,0 +1,76 @@
+diff --git a/src/client.js b/src/client.js
+index e39e03b7c9cb706ac8a99c849b7bc99164bede64..c799648e29aed6a76972bc3eb87c6aafa2a15965 100644
+--- a/src/client.js
++++ b/src/client.js
+@@ -202,6 +202,13 @@ class Client extends EventEmitter {
+     const rtcConnection = this.rtcConnection
+     this.clearNegotiationTimeouts()
+ 
++    // A server from 1.26.70 repeats its answer in each batch until the connection is up: only the offer's own answer
++    // is valid, and a second one is rejected by the peer connection
++    if (!rtcConnection || rtcConnection.signalingState !== 'have-local-offer') {
++      debug('Ignoring an answer; signaling state is %s', rtcConnection?.signalingState)
++      return
++    }
++
+     try {
+       const answer = { type: 'answer', sdp: signal.data }
+       await rtcConnection.setRemoteDescription(answer)
+@@ -333,6 +340,13 @@ class Client extends EventEmitter {
+         case 'discovery_message':
+           this.handleMessage(parsedPacket)
+           break
++        case 'discovery_batch':
++          for (const packet of parsedPacket.params.packets) {
++            if (packet.name === 'discovery_message') {
++              this.handleMessage(packet)
++            }
++          }
++          break
+         default:
+           throw new Error('Unknown packet type')
+       }
+diff --git a/src/util.js b/src/util.js
+index c5fe40ed6dc252ff63c513f2883adfcbefa09e9f..fffaf053c2624180ece612947e9eb2076461ef8a 100644
+--- a/src/util.js
++++ b/src/util.js
+@@ -52,6 +52,28 @@ const prepareSecurePacket = (serializer, packetData) => {
+   return Buffer.concat([checksum, encryptedData])
+ }
+ 
++// A server from 1.26.70 (protocol 2259) carries its discovery messages in a batch, packet type 3: the sender, its
++// reserved bytes, the recipient, a connection id and a count, then length-prefixed discovery packets.
++const DISCOVERY_BATCH = 3
++const DISCOVERY_BATCH_HEADER_LENGTH = 2 + 2 + 8 + 8 + 8 + 8 + 8
++
++const unwrapDiscoveryBatch = (buffer, deserializer) => {
++  const packets = []
++
++  for (let at = DISCOVERY_BATCH_HEADER_LENGTH; at + 2 <= buffer.length;) {
++    const length = buffer.readUInt16LE(at)
++
++    if (length < 4 || at + length > buffer.length) {
++      break
++    }
++
++    packets.push(deserializer.parsePacketBuffer(buffer.subarray(at, at + length)).data)
++    at += length
++  }
++
++  return packets
++}
++
+ const processSecurePacket = (buffer, deserializer) => {
+   if (buffer.length < 32) {
+     throw new Error('Packet is too short')
+@@ -67,6 +89,10 @@ const processSecurePacket = (buffer, deserializer) => {
+   const packet = deserializer.parsePacketBuffer(decryptedData)
+   const { name, params } = packet.data
+ 
++  if (name === DISCOVERY_BATCH) {
++    return { name: 'discovery_batch', params: { packets: unwrapDiscoveryBatch(decryptedData, deserializer) } }
++  }
++
+   // Retail LAN hosts can undercount the length of an inline-candidate SDP answer
+   // (#23). Recover its tail from this checksum-validated datagram only.
+   if (name === 'discovery_message' && params.data.startsWith('CONNECTRESPONSE ') && packet.metadata.size < decryptedData.length) {

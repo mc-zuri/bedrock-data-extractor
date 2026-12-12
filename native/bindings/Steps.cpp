@@ -501,4 +501,18 @@ BDG_BINDINGS("1.26.70.20") {
     r.drop(n::BlockTypeRequiresCorrectTool);  // one bit fits
 }
 
+BDG_BINDINGS("1.26.70.3") {
+    // the release saves neither r15 nor r14: 1.26.60.6's prologue, not the previews' (1.26.70.20)
+    r.function(n::LevelTick, "55 56 57 53 48 81 EC B8 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 30 FE FF FF FF 48 89 CF 8B 05 ? ? ? ? 8B 0D ? ? ? ? 65 48 8B 14 25 58 00 00 00 48 8B 0C CA 3B 81 04 00 00 00 0F 8F ? ? ? ? 48 8D 0D ? ? ? ? 48 89 4D 10 C6 45 18 00 48 8D 75 20 48 C7 45 28 00 00 00 00 C6 45 08 00 48 8D 5D D0 48 89 F2 49 89 D8 E8 ? ? ? ? 88 45 18 48 8B 07 48 8B 80 ? ? 00 00 48 89 F9 FF 15 ? ? ? ? 90 48 8D 0D ? ? ? ? 48 89 4D D0 48 89 7D D8");
+    r.offset(n::LevelBlockTypeRegistry, 0x1B8);
+    // Block: its light bytes and its serialization tag a byte and a qword further
+    r.offset(n::BlockLightEmission, 0xA5);
+    r.offset(n::BlockLightDampening, 0xA6);
+    r.offset(n::BlockSerializationId, 0xF8);
+    // a HashedString's string is a std::variant<std::string, cstring_view>: MSVC's string and the index
+    r.offset(n::HashedStringSize, 0x38);
+    // the colour is a component's: BlockLegacy::getMapColor no longer reads one it keeps, so its slot is not found
+    r.slot(n::BlockGetMapColorSlot, 129);
+}
+
 // clang-format on

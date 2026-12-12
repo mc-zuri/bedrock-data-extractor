@@ -95,6 +95,8 @@ inline constexpr char BlockTypeLightEmission[]       = "BlockLegacy::mLightEmiss
 inline constexpr char BlockTypeDropStrategy[] = "BlockLegacy::mResourceDropsStrategy";
 // before 1.17.0 the Level's Random has no vtable to tell it by: where its twister's seed is
 inline constexpr char LevelRandomSeed[] = "Level::mRandom's twister seed";
+// a HashedString's size, where a build keeps more than its hash, its string and its last match (1.26.70: 0x38)
+inline constexpr char HashedStringSize[] = "HashedString::size";
 
 // ---- variants ----------------------------------------------------------------------------------
 // the server's standard library, whose containers the agent walks (memory/Stl.h): MSVC's on Windows, libstdc++ on

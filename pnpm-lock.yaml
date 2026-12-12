@@ -5,6 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
+  nethernet@1.1.2: ab8e2375743c2ff5c92074a1535d03b06321fb1e3858d98221cf8ca9dac90942
   raknet-native@1.2.3: 1acfb5e2fb84bd662313471140239f6f6df4b9fe25d7769c1bca76324c3555da
 
 importers:
@@ -2208,7 +2209,7 @@ snapshots:
       jsp-raknet: 2.2.0
       minecraft-data: 3.117.0
       minecraft-folder-path: 1.2.0
-      nethernet: 1.1.2
+      nethernet: 1.1.2(patch_hash=ab8e2375743c2ff5c92074a1535d03b06321fb1e3858d98221cf8ca9dac90942)
       prismarine-auth: 3.1.1
       prismarine-nbt: 2.8.0
       prismarine-realms: 1.6.0
@@ -3032,7 +3033,7 @@ snapshots:
 
   natural-compare@1.4.0: {}
 
-  nethernet@1.1.2:
+  nethernet@1.1.2(patch_hash=ab8e2375743c2ff5c92074a1535d03b06321fb1e3858d98221cf8ca9dac90942):
     dependencies:
       protodef: 1.19.0
       werift: 0.24.4

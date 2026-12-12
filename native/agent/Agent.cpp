@@ -44,6 +44,9 @@ bool start() {
     log::info("bdg agent: {}", version);
     auto const& r     = ::bdg::bindings::load(Version::parse(version));
     memory::stlKind() = static_cast<memory::Stl>(r.variant(::bdg::bindings::names::StlKind, static_cast<int>(memory::stlKind())));
+    if (std::int64_t const size = r.offset(::bdg::bindings::names::HashedStringSize); size > 0) {
+        memory::boundHashedStringSize() = static_cast<std::size_t>(size);
+    }
     return true;
 }
 

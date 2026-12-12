@@ -23,6 +23,15 @@ inline Stl& stlKind() {
 
 inline std::size_t stringSize() { return stlKind() == Stl::Libcxx ? 24 : 32; }
 
+// HashedString: { uint64 hash; std::string str; HashedString const* lastMatch }; from 1.26.70 its str is a
+// std::variant<std::string, cstring_view>, a qword more, which a build binds (HashedString::size)
+inline std::size_t& boundHashedStringSize() {
+    static std::size_t size = 0;
+    return size;
+}
+
+inline std::size_t hashedStringSize() { return boundHashedStringSize() ? boundHashedStringSize() : 8 + stringSize() + 8; }
+
 // A std::string's characters and size from its first stringSize() bytes, `raw` read at `at`; size 0 when it is none.
 //   MSVC:      { union { char buf[16]; char* ptr; }; size_t size; size_t capacity }, the buffer used below 16
 //   libstdc++: { char* ptr; size_t size; union { char buf[16]; size_t capacity } }, ptr at buf when short

@@ -361,4 +361,13 @@ BDG_BINDINGS("1.26.70.20") {
     r.slot(n::ItemBuildDescriptionName, 92);
 }
 
+BDG_BINDINGS("1.26.70.3") {
+    r.offset(n::LevelBlockTypeRegistry, 0x1A0);
+    // a HashedString's string is a std::variant<std::string, cstring_view>: libc++'s string and the index
+    r.offset(n::HashedStringSize, 0x30);
+    r.slot(n::BlockSourceSetBlockSlot, 32);
+    // the colour is a component's: BlockLegacy::getMapColor no longer reads one it keeps, so its slot is not found
+    r.slot(n::BlockGetMapColorSlot, 130);
+}
+
 // clang-format on

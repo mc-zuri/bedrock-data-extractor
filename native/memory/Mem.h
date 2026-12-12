@@ -107,9 +107,18 @@ int forEachTreeNode(std::uintptr_t map, Visit&& visit) {
     return visited;
 }
 
-// HashedString: { uint64 hash; std::string str; HashedString const* lastMatch }
-inline std::string readHashedString(std::uintptr_t at) { return readString(at + 8); }
-
-inline std::size_t hashedStringSize() { return 8 + stringSize() + 8; }
+// HashedString: { uint64 hash; std::string str; HashedString const* lastMatch }; from 1.26.70 str is a
+// std::variant<std::string, cstring_view> (memory/Stl.h), its index after the string: 1, a string_view { data, size }
+inline std::string readHashedString(std::uintptr_t at) {
+    if (!boundHashedStringSize() || read<std::uint8_t>(at, 8 + static_cast<std::int64_t>(stringSize())) == 0) {
+        return readString(at + 8);
+    }
+    std::uintptr_t const data = readPtr(at, 8), size = readPtr(at, 16);
+    std::string          out(size <= 4096 ? size : 0, '\0');
+    if (data < 0x10000 || out.empty() || !safeRead(reinterpret_cast<void const*>(data), out.data(), out.size())) {
+        return {};
+    }
+    return out;
+}
 
 }
